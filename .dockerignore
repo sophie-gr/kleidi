@@ -1,0 +1,9 @@
+.venv
+venv
+.git
+.idea
+__pycache__
+*.db
+.env
+tests
+docs

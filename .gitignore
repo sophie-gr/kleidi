@@ -1,0 +1,31 @@
+.env
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.db
+*.sqlite3
+.idea/
+.vscode/
+
+# HTTPS: сертификат и закрытый ключ шлюза
+certs/
+*.key
+*.pem
+*.db-wal
+*.db-shm
+
+# результаты, зависящие от компьютера: генерируются на стенде командой python -m eval.run_all
+eval/results/load_eval.*
+eval/results/SUMMARY.md
+
+# сборка пакета
+build/
+dist/
+*.egg-info/
+
+# установщик
+first-login.txt
+kleidi-root.crt
+backups/

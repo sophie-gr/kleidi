@@ -1,0 +1,5 @@
+# Скрипты для Linux должны оставаться с LF даже при выгрузке на Windows (иначе bash их не выполнит)
+*.sh text eol=lf
+.env.example text eol=lf
+Caddyfile text eol=lf
+Dockerfile text eol=lf

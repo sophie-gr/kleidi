@@ -1,0 +1,26 @@
+# Обратный прокси с HTTPS для Kleidi (профиль https в docker-compose.yml).
+#
+# Один адрес сервера для всего офиса (имя или IP в локальной сети, KLEIDI_DOMAIN в .env):
+#   https://СЕРВЕР/        — веб-чат сотрудников (Open WebUI)
+#   https://СЕРВЕР:8443/   — шлюз: веб-панель, API для программ (1С, скрипты)
+#
+# Сертификаты выпускает внутренний центр сертификации Caddy (tls internal): интернет
+# и регистрация домена не нужны, подходит и IP-адрес. Корневой сертификат центра
+# (файл kleidi-root.crt, его сохраняет установщик) один раз добавляется в доверенные
+# на компьютерах сотрудников — см. docs/ADMIN_GUIDE.md.
+
+{$KLEIDI_DOMAIN:localhost} {
+	tls internal
+	encode gzip
+	reverse_proxy open-webui:8080
+}
+
+{$KLEIDI_DOMAIN:localhost}:8443 {
+	tls internal
+	encode gzip
+	reverse_proxy kleidi:8000 {
+		# потоковые ответы модели (SSE) передаются без буферизации
+		flush_interval -1
+	}
+	header Strict-Transport-Security "max-age=31536000"
+}

@@ -1,0 +1,120 @@
+# Kleidi на сервере предприятия: шлюз + локальная модель + веб-чат (+ HTTPS для офиса).
+#
+# Установка — одной командой (всё ниже она делает сама):
+#   Windows:  powershell -ExecutionPolicy Bypass -File install.ps1
+#   Linux:    ./install.sh
+# Обновление: update.ps1 / update.sh. Подробно — docs/ADMIN_GUIDE.md.
+#
+# Что запускается:
+#   ollama      локальная модель; порты не публикуются — обратиться к ней можно только
+#               через шлюз (требование NFR-01)
+#   kleidi      шлюз; на этом компьютере — http://127.0.0.1:8000
+#   open-webui  веб-чат сотрудников; на этом компьютере — http://127.0.0.1:3000
+#   caddy       HTTPS для офиса (профиль https, COMPOSE_PROFILES=https в .env):
+#               https://СЕРВЕР/ — чат, https://СЕРВЕР:8443/ — шлюз
+#
+# Настройки и секреты — в .env (создаёт установщик); роли и лимиты — policies.yaml,
+# модели — kleidi.yaml (изменения применяются после «docker compose restart kleidi»).
+
+services:
+  ollama:
+    image: ollama/ollama:${OLLAMA_VERSION:-latest}
+    volumes:
+      - ollama-models:/root/.ollama
+    networks: [internal]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+    # порты намеренно не публикуются
+
+  kleidi:
+    # готовый образ из GitHub; если он недоступен, установщик соберёт его из исходников
+    image: ghcr.io/sophie-gr/kleidi:${KLEIDI_VERSION:-latest}
+    build: .
+    env_file: .env
+    environment:
+      # внутри контейнера шлюз слушает все интерфейсы; наружу порт открыт только на 127.0.0.1
+      KLEIDI_HOST: 0.0.0.0
+      KLEIDI_PORT: "8000"
+      KLEIDI_DB_URL: sqlite+aiosqlite:////data/kleidi.db
+      KLEIDI_OLLAMA_URL: http://ollama:11434
+      # «один вход»: сотрудник, добавленный в панели шлюза, получает учётную запись в чате
+      OPENWEBUI_URL: http://open-webui:8080
+      # IP сотрудника передаёт Caddy в X-Forwarded-For; к контейнеру шлюза, кроме
+      # Caddy, обращаются только программы на самом сервере (порт открыт на 127.0.0.1)
+      KLEIDI_FORWARDED_ALLOW_IPS: "*"
+    volumes:
+      - kleidi-data:/data              # база данных, журнал аудита, резервные копии
+      - ./kleidi.yaml:/app/kleidi.yaml:ro
+      - ./policies.yaml:/app/policies.yaml:ro
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on: [ollama]
+    networks: [internal]
+    restart: unless-stopped
+
+  open-webui:
+    image: ghcr.io/open-webui/open-webui:v0.13.0   # версия, на которой проверена связка
+    environment:
+      # Open WebUI обращается к шлюзу со своим ключом (роль webui) и передаёт e-mail
+      # сотрудника в X-OpenWebUI-User-Email: шлюз применяет права, лимиты и бюджет
+      # этого сотрудника (логин в Kleidi = e-mail в Open WebUI). См. docs/OPEN_WEBUI.md.
+      ENABLE_OLLAMA_API: "false"
+      ENABLE_OPENAI_API: "true"
+      OPENAI_API_BASE_URL: http://kleidi:8000/v1
+      OPENAI_API_KEY: ${KLEIDI_WEBUI_KEY:-}
+      ENABLE_FORWARD_USER_INFO_HEADERS: "true"
+      ENABLE_DIRECT_CONNECTIONS: "false"
+      # Самостоятельная регистрация запрещена: иначе можно завести учётную запись
+      # с чужим e-mail и действовать в шлюзе от имени коллеги
+      ENABLE_SIGNUP: "false"
+      # Вспомогательные запросы (заголовки чатов, теги, подсказки) не расходуют бюджет
+      ENABLE_TITLE_GENERATION: "false"
+      ENABLE_TAGS_GENERATION: "false"
+      ENABLE_FOLLOW_UP_GENERATION: "false"
+      # Настройки берутся из этого файла при каждом запуске, а не из базы Open WebUI
+      # (иначе ключ, добавленный в .env после первого запуска, не подхватится)
+      ENABLE_PERSISTENT_CONFIG: "false"
+      # Служебная учётная запись администратора чата создаётся при первом запуске;
+      # через неё шлюз заводит сотрудникам учётные записи («один вход»)
+      WEBUI_ADMIN_EMAIL: ${OPENWEBUI_ADMIN_EMAIL:-}
+      WEBUI_ADMIN_PASSWORD: ${OPENWEBUI_ADMIN_PASSWORD:-}
+      WEBUI_ADMIN_NAME: Kleidi
+      WEBUI_NAME: ${KLEIDI_CHAT_NAME:-Kleidi}
+      # Модели для поиска по документам (RAG) не загружаются из интернета при запуске
+      OFFLINE_MODE: "true"
+    volumes:
+      - open-webui-data:/app/backend/data
+    ports:
+      - "127.0.0.1:3000:8080"
+    depends_on: [kleidi]
+    networks: [internal]
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2.10-alpine
+    profiles: [https]
+    environment:
+      KLEIDI_DOMAIN: ${KLEIDI_DOMAIN:-localhost}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data                # внутренний центр сертификации и сертификаты
+    ports:
+      - "443:443"                       # веб-чат
+      - "8443:8443"                     # шлюз: панель и API
+      - "80:80"                         # только перенаправление на HTTPS
+    depends_on: [kleidi, open-webui]
+    networks: [internal]
+    restart: unless-stopped
+
+networks:
+  internal:
+
+volumes:
+  ollama-models:
+  kleidi-data:
+  open-webui-data:
+  caddy-data:

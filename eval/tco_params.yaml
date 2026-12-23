@@ -1,0 +1,50 @@
+# Исходные данные модели стоимости владения (п. 3.3).
+# Каждое число — с источником или пометкой «допущение». Меняйте здесь, не в коде.
+# Даты сверки цен: 03.11.2026.
+
+enterprise:                     # профиль предприятия — допущения, согласованные с автором ВКР
+  name: бухгалтерская фирма
+  employees: 10
+  active_users: 6               # пользуются ИИ-ассистентом
+  requests_per_user_day: 20
+  work_days_month: 21
+  tokens_in: 1000               # средний запрос с контекстом (документ, письмо)
+  tokens_out: 500               # средний ответ
+  pii_share: 0.5                # доля запросов с персональными данными
+  pii_share_sensitivity: [0.3, 0.5, 0.7]
+
+cloud:                          # GigaChat API, юрлица, оплата по факту, синхронный режим, с НДС
+  source: developers.sber.ru/docs/ru/gigachat/tariffs/legal-tariffs (03.11.2026)
+  min_monthly_rub: 600          # минимальный платёж в месяц использования
+  tiers:                        # ₽ за 1000 токенов
+    Lite: 0.065
+    Pro: 0.5
+    Max: 0.65
+
+local:
+  amortization_months: 36       # допущение: срок службы оборудования 3 года
+  electricity_rub_kwh: 13.0     # 1-я ценовая категория, юрлица, 2026: 10,8–16,1 ₽/кВт·ч с НДС
+                                # (solar-invest.pro, обзор гарантирующих поставщиков; для Москвы
+                                # проверить по счёту предприятия) — допущение 13 ₽
+  admin_rate_rub_hour: 1500     # допущение: почасовая ставка приходящего ИТ-специалиста
+  admin_setup_hours: 8          # допущение: установка Ollama, модели, настройка
+  admin_monthly_hours: 1        # допущение: обновления модели и Ollama
+  hardware:
+    mini_pc:
+      name: мини-ПК AMD Ryzen 7 8845HS, 32 ГБ ОЗУ, без видеокарты
+      price_rub: 60000          # Ozon, 11.2026: Ryzen 7 8845HS 16 ГБ — от 42 тыс. ₽; 32 ГБ — допущение 60 тыс. ₽
+      power_idle_w: 12          # modemguides.com (2026): 10–15 Вт в простое
+      power_load_w: 55          # там же: 25–65 Вт под нагрузкой
+      model: qwen2.5:7b (Q4)
+      prefill_tps: 60           # допущение: обработка запроса на CPU; проверить «ollama run … --verbose»
+      decode_tps: 15            # modemguides.com (2026): 15–25 ток/с для 7B на Ryzen 7 8845HS — нижняя граница
+    gpu_pc:
+      name: ПК с видеокартой NVIDIA RTX 5060 Ti 16 ГБ
+      price_rub: 150000         # видеокарта 55–68 тыс. ₽ (3dnews.ru, 2025) + системный блок — допущение
+      power_idle_w: 50          # допущение
+      power_load_w: 250         # допущение
+      model: qwen2.5:7b (Q4)
+      prefill_tps: 2000         # допущение для GPU
+      decode_tps: 90            # pocketclaw.dev (2026): 93,5 ток/с, Llama 2 7B Q4_0, RTX 5060 Ti
+
+horizon_months: 36

@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kleidi — мой доступ</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top"><div class="wrap"></div></header>
+<main class="wrap">
+  <h1>Мой доступ</h1>
+  <p class="lead">Что вам разрешено, сколько уже израсходовано и куда уходят ваши вопросы к языковым моделям.</p>
+  <div id="content"></div>
+</main>
+<script src="app.js"></script>
+<script>
+"use strict";
+const { el, fmtRub, fmtNum, fmtTime, meter, keyIcon, ROLE_NAMES, DECISION_NAMES, PII_NAMES } = Kleidi;
+const content = document.getElementById("content");
+
+const PLACE = {
+  local: ["local", "Сервер офиса"],
+  cloud: ["cloud", "Облако GigaChat"],
+  cloud_masked: ["cloud", "Облако, данные скрыты"],
+};
+
+function arrow() {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 28 12"); svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("d", "M0 6h25M20 1l6 5-6 5"); path.setAttribute("fill", "none");
+  path.setAttribute("stroke", "currentColor"); path.setAttribute("stroke-width", "1.6");
+  svg.append(path);
+  return el("div", { class: "arrow" }, svg);
+}
+
+function lane(title, examples, place, note) {
+  const [cls, name] = PLACE[place];
+  return el("div", { class: "lane" },
+    el("div", { class: "from" }, el("b", { text: title }), el("span", { text: examples })),
+    arrow(),
+    el("div", { class: "to" }, el("span", { class: `badge ${cls}`, text: name }), note ? el("span", { text: note }) : ""));
+}
+
+/** Куда уходит вопрос — по политике роли (те же правила, что в маршрутизаторе R3–R11). */
+function lanes(me) {
+  const hasCloud = me.models.some((m) => m !== "assistant-local");
+  const plain = hasCloud
+    ? lane("Обычный вопрос", "без персональных данных", "cloud", "или сервер офиса, если выбрана локальная модель или исчерпан бюджет")
+    : lane("Обычный вопрос", "без персональных данных", "local");
+  const rows = [plain];
+  if (me.pii_policy === "mask") {
+    rows.push(lane("С персональными данными", "ФИО, ИНН, СНИЛС, телефон, e-mail, счёт", "cloud_masked",
+      "вместо данных уходят метки вроде [ИНН_1]; в ответе они заменяются обратно"));
+  } else {
+    rows.push(lane("С персональными данными", "ФИО, ИНН, СНИЛС, телефон, e-mail, счёт", "local",
+      "даже если выбрана облачная модель"));
+  }
+  rows.push(lane("Паспорт или номер карты", "особо чувствительные данные", "local", "в облако не уходят ни в каком виде"));
+  return el("div", { class: "card" },
+    el("h2", { text: "Куда уходит ваш вопрос" }),
+    el("div", { class: "lanes" }, rows),
+    el("p", { class: "muted", style: "margin:12px 0 0" }, "Если сервер офиса недоступен, вопрос с персональными данными не отправляется вовсе. Проверить свой текст заранее можно в ",
+      el("a", { href: "sandbox.html", text: "песочнице" }), "."));
+}
+
+function pass(me) {
+  const key = keyIcon("pass-key");
+  return el("div", { class: "pass" },
+    el("div", { class: "pass-head" },
+      el("div", {},
+        el("div", { class: "pass-title", text: "Пропуск к языковым моделям" }),
+        el("div", { class: "pass-name", text: me.name || me.login }),
+        el("div", { class: "pass-login", text: me.name ? me.login : "имя не указано — его задаёт администратор" })),
+      key),
+    el("dl", {},
+      el("dt", { text: "Роль" }), el("dd", { text: ROLE_NAMES[me.role] || me.role }),
+      el("dt", { text: "Модели" }), el("dd", { text: me.models.length ? me.models.join(", ") : "нет доступа" }),
+      el("dt", { text: "Ключ" }), el("dd", { class: "mono", text: me.key_id })));
+}
+
+function usage(me) {
+  return el("div", { class: "card" },
+    el("h2", { text: "Расход" }),
+    meter("Токены сегодня", me.tokens_today, me.limits.tokens_per_day),
+    meter("Облако в этом месяце", me.cloud_spend_month_rub, me.cloud_budget_month_rub, fmtRub),
+    el("p", { class: "muted", style: "margin:14px 0 0;font-size:13.5px", text:
+      `До ${me.limits.rpm} вопросов в минуту, один вопрос — до ${fmtNum(me.limits.max_input_tokens)} токенов. Когда облачный бюджет кончается, вопросы обрабатывает сервер офиса.` }));
+}
+
+function models(me) {
+  return el("div", { class: "card" },
+    el("h2", { text: "Модели" }),
+    el("table", {}, el("tbody", {}, me.models.map((m) => el("tr", {},
+      el("td", { class: "mono nowrap", text: m }), el("td", { class: "muted", text: (me.model_info || {})[m] || "" }))))),
+    el("p", { class: "muted", style: "margin:14px 0 0;font-size:13.5px" },
+      "Для программ и чат-клиентов: адрес API ", el("span", { class: "mono", text: `${location.origin}/v1` }),
+      " и ваш ключ. Веб-чат офиса подключён к шлюзу заранее."));
+}
+
+function history(records) {
+  const card = el("div", { class: "card" }, el("h2", { text: "Мои последние вопросы" }));
+  if (!records.length) {
+    card.append(el("p", { class: "muted", text: "Вы ещё не задавали вопросов. Здесь появятся время, модель и то, куда ушёл каждый вопрос; сам текст шлюз не хранит." }));
+    return card;
+  }
+  card.append(el("div", { class: "table-wrap flat" }, el("table", {},
+    el("thead", {}, el("tr", {}, ["Когда", "Модель", "Куда", "Правило", "Найдено", "Токены"].map((h) => el("th", { text: h })))),
+    el("tbody", {}, records.map((r) => {
+      const place = PLACE[r.decision];
+      return el("tr", {},
+        el("td", { class: "nowrap", text: fmtTime(r.ts) }),
+        el("td", { class: "mono nowrap", text: r.model || "—" }),
+        el("td", {}, place ? el("span", { class: `badge ${place[0]}`, text: place[1] })
+          : el("span", { class: `badge ${r.decision}`, text: DECISION_NAMES[r.decision] || r.decision })),
+        el("td", { class: "mono", text: r.rule || "—" }),
+        el("td", { text: r.pii_types ? r.pii_types.split(",").map((t) => PII_NAMES[t] || t).join(", ") : "—" }),
+        el("td", { class: "nowrap", text: fmtNum(r.tokens_in + r.tokens_out) }));
+    })))));
+  card.append(el("p", { class: "muted", style: "margin:12px 0 0;font-size:13.5px", text: "Текст вопросов и ответов не сохраняется — только эти сведения." }));
+  return card;
+}
+
+async function render(me) {
+  if (!me.models.length) {
+    content.replaceChildren(el("div", { class: "grid split" }, pass(me),
+      el("div", { class: "card" }, el("h2", { text: "Доступ к моделям не нужен" }),
+        el("p", { text: "У вашей роли нет доступа к языковым моделям." }),
+        me.can_read_audit ? el("p", {}, "Журнал обращений и статистика — в ", el("a", { href: "admin.html", text: "панели аудитора" }), ".") : "")));
+    return;
+  }
+  content.replaceChildren(el("div", { class: "grid split" }, pass(me), usage(me)), lanes(me), el("div", { class: "muted", text: "Загрузка истории…" }));
+  let records = [];
+  try { records = (await Kleidi.api("/me/history?limit=12")).records; } catch { /* история необязательна */ }
+  content.replaceChildren(
+    el("div", { class: "grid split" }, pass(me), usage(me)),
+    lanes(me),
+    el("div", { class: "grid split" }, history(records), models(me)));
+}
+Kleidi.start("index.html", content, render);
+</script>
+</body>
+</html>

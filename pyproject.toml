@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kleidi"
+version = "1.0.0"
+description = "Гибридный шлюз управления доступом к генеративным языковым моделям для малого предприятия"
+requires-python = ">=3.12"
+readme = "README.md"
+authors = [{ name = "Sofia Antonakou" }]
+
+[project.scripts]
+kleidi = "kleidi.cli:app"
+
+[tool.setuptools.packages.find]
+include = ["kleidi*"]
+
+[tool.setuptools.package-data]
+kleidi = ["web/*"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+asyncio_default_fixture_loop_scope = "function"
+filterwarnings = ["ignore::DeprecationWarning:starlette.*", "ignore:Using `httpx` with:DeprecationWarning"]

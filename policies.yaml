@@ -1,0 +1,58 @@
+# Политики доступа шлюза Kleidi (роли, лимиты, тарифы).
+# Принцип: всё, что не разрешено явно, запрещено (deny by default).
+
+defaults:
+  rpm: 20                    # запросов в минуту на один ключ
+  tokens_per_day: 100000     # токенов (вход + выход) в сутки на пользователя
+  max_input_tokens: 16000    # максимальный размер запроса
+  max_output_tokens: 2000    # максимальный размер ответа
+
+# Стоимость, руб. за 1000 токенов (вход и выход по одной цене), по имени бэкенда.
+# cloud: GigaChat Lite (модель GigaChat-2), оплата по факту для юрлиц, синхронный
+# режим, с НДС — 0,065 ₽ за 1000 токенов; минимальный платёж 600 ₽ в месяц.
+# Источник: developers.sber.ru/docs/ru/gigachat/tariffs/legal-tariffs (сверено 03.11.2026).
+# С 01.09.2026 новые клиенты могут оплачивать модели через cloud.ru по его прайсу.
+# Локальная модель за токены не платит.
+tariffs:
+  cloud: 0.065
+  local: 0
+
+routing:
+  long_request_tokens: 1500  # длинные запросы без ПДн — в облако (R10)
+
+roles:
+  accountant:                # бухгалтер, специалист по кадрам
+    models: [assistant, assistant-local, assistant-cloud]
+    pii_policy: route_local  # используется маршрутизатором с этапа 3
+    cloud_budget_rub_month: 1500        # на всю роль
+    user_cloud_budget_rub_month: 300    # на одного пользователя
+  manager:                   # руководитель
+    models: [assistant, assistant-local, assistant-cloud]
+    pii_policy: mask
+    cloud_budget_rub_month: 1000
+    user_cloud_budget_rub_month: 600
+  auditor:                   # только чтение журнала и панель аудитора, без доступа к моделям
+    models: []
+    can_read_audit: true
+  admin:
+    models: [assistant, assistant-local, assistant-cloud]
+    pii_policy: route_local
+    can_read_audit: true
+    can_manage_users: true   # страница «Сотрудники» в веб-панели
+    cloud_budget_rub_month: 500
+    user_cloud_budget_rub_month: 500
+  service:                   # интеграции (1С, скрипты): только локальная модель
+    models: [assistant-local]
+    pii_policy: strict
+    default_backend: local
+    rpm: 60
+    tokens_per_day: 500000
+  webui:                     # ключ сервера Open WebUI: действует только от имени сотрудника,
+    act_for_users: true      # логин которого Open WebUI передаёт в X-OpenWebUI-User-Email;
+    models: []               # права, лимиты и бюджет — этого сотрудника
+
+security:
+  max_failed_auth: 10        # неудачных попыток с одного IP …
+  failed_auth_window_s: 300  # … за 5 минут …
+  lockout_s: 900             # … блокируют IP на 15 минут
+  injection_mode: flag       # flag — пометить, block — отклонить (R2)

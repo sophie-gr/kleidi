@@ -1,0 +1,42 @@
+# Конфигурация бэкендов и логических моделей шлюза Kleidi.
+# Секреты сюда НЕ записываются — только в .env (см. .env.example).
+
+backends:
+  local:
+    type: ollama
+    base_url: http://127.0.0.1:11434
+    # Qwen2.5-1.5B (Apache 2.0) — для компьютеров от 8 ГБ ОЗУ. На сервере от 16 ГБ
+    # рекомендуется GigaChat 3.1 Lightning (MIT): установщик задаёт её в .env
+    # (KLEIDI_OLLAMA_MODEL). Не используйте qwen2.5:3b: Qwen Research License
+    # не разрешает коммерческое использование.
+    model: qwen2.5:1.5b
+    timeout: 180
+  cloud:
+    type: gigachat             # без GIGACHAT_AUTH_KEY заменяется тестовым бэкендом
+    # Имена моделей на api.giga.chat: GigaChat-2 (пакет Lite), GigaChat-2-Pro,
+    # GigaChat-2-Max, GigaChat-3-Lightning, GigaChat-3-Pro, GigaChat-3-Ultra.
+    # Список по вашему ключу показывает «python -m kleidi.cli check» при ошибке.
+    model: GigaChat-2
+    timeout: 60
+
+# Если ключ облака не задан, облачный бэкенд заменяется тестовым (mock),
+# чтобы шлюз можно было запускать и проверять без доступа к облаку.
+cloud_fallback_to_mock: true
+
+# Поиск ФИО в запросах: combined — правила и нейросетевая модель NER Natasha вместе
+# (по умолчанию: находит и «Имя Фамилия» без отчества); rules — только правила
+# по отчеству и инициалам (быстрее, ~0,01 мс вместо ~1 мс на запрос);
+# natasha — только модель. Сравнение — eval/fio_compare.py.
+pii:
+  fio_detector: combined
+
+models:
+  assistant:
+    default_backend: cloud
+    description: Шлюз сам выбирает, куда отправить вопрос, — по персональным данным, бюджету и доступности моделей
+  assistant-local:
+    backend: local
+    description: Только модель на сервере офиса — данные не покидают предприятие
+  assistant-cloud:
+    backend: cloud
+    description: Облачная модель GigaChat — сильнее, но вопросы с персональными данными туда не попадут

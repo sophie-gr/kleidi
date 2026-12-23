@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kleidi — сотрудники</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top"><div class="wrap"></div></header>
+<main class="wrap">
+  <h1>Сотрудники</h1>
+  <p class="lead">Добавляйте сотрудников, меняйте роли, отключайте и выдавайте ключи. Сотрудник, которому доступны модели, сразу получает вход в веб-чат с тем же e-mail.</p>
+  <div id="content"></div>
+</main>
+<script src="app.js"></script>
+<script>
+"use strict";
+const { el, api, start, ROLE_NAMES } = Kleidi;
+const content = document.getElementById("content");
+
+const fmtDate = (iso) => iso ? new Date(iso).toLocaleString("ru-RU", { dateStyle: "short", timeStyle: "short" }) : "—";
+const roleName = (r) => ROLE_NAMES[r] ? `${ROLE_NAMES[r].charAt(0).toUpperCase()}${ROLE_NAMES[r].slice(1)}` : r;
+const who = (u) => u.name || u.login;
+
+/** Секрет, который показывается один раз: ключ или пароль, с кнопкой «Копировать». */
+function secretBox(title, value, hint) {
+  const copy = el("button", { class: "secondary", onclick: async () => {
+    try { await navigator.clipboard.writeText(value); copy.textContent = "Скопировано"; }
+    catch { copy.textContent = "Выделите и скопируйте вручную"; }
+  } }, "Копировать");
+  return el("div", { class: "secret" },
+    el("div", { class: "secret-title", text: title }),
+    el("div", { class: "row" }, el("div", { class: "mono secret-value", text: value }), el("div", { class: "shrink" }, copy)),
+    hint ? el("div", { class: "muted", text: hint }) : "");
+}
+
+function describeRole(r) {
+  if (r.service) return "служебная роль веб-чата, сотрудникам не выдаётся";
+  const parts = [];
+  if (r.models.length) parts.push("модели: " + r.models.join(", "));
+  if (r.pii_policy) parts.push({ route_local: "ПДн — только локально", mask: "ПДн — в облако с маскированием",
+    strict: "любые ПДн — только локально" }[r.pii_policy]);
+  if (r.can_read_audit) parts.push("журнал аудита");
+  if (r.can_manage_users) parts.push("управление сотрудниками");
+  return parts.join("; ") || "без доступа к моделям";
+}
+
+function render(me, data, notes = []) {
+  const output = el("div", {}, notes);
+  const show = (...nodes) => { output.replaceChildren(...nodes); output.scrollIntoView({ behavior: "smooth", block: "nearest" }); };
+  const fail = (e) => show(el("div", { class: "notice error", text: e.message }));
+  const reload = async (...keep) => render(me, await api("/admin/users"), keep);
+
+  // --- форма добавления
+  const login = el("input", { id: "new-login", type: "email", placeholder: "anna.petrova@firm.ru", autocomplete: "off" });
+  const fullName = el("input", { id: "new-name", placeholder: "Анна Петрова", autocomplete: "off" });
+  const roles = data.roles.filter((r) => !r.service);
+  const role = el("select", {}, roles.map((r) => el("option", { value: r.name, text: roleName(r.name) })));
+  role.value = roles.some((r) => r.name === "accountant") ? "accountant" : roles[0].name;
+  const roleHint = el("div", { class: "muted" });
+  const updateHint = () => { roleHint.textContent = describeRole(roles.find((r) => r.name === role.value)); };
+  role.addEventListener("change", updateHint); updateHint();
+  const add = async (ev) => {
+    ev.preventDefault();
+    try {
+      const r = await api("/admin/users", { method: "POST", body: { login: login.value.trim(), name: fullName.value.trim() || null, role: role.value } });
+      const parts = [el("div", { class: "notice info", text: `${r.name || r.login} добавлен(а) с ролью «${roleName(r.role)}». Данные ниже показываются один раз — передайте их сотруднику.` })];
+      if (r.chat && r.chat.created) parts.push(secretBox("Вход в веб-чат", `${r.chat.email}  /  ${r.chat.password}`,
+        "Логин и временный пароль для веб-чата. Пароль можно сменить в настройках чата."));
+      else if (r.chat && r.chat.exists) parts.push(el("div", { class: "notice info", text: "Учётная запись в веб-чате с этим e-mail уже была — она привязана к сотруднику." }));
+      else if (r.chat && r.chat.error) parts.push(el("div", { class: "notice warn", text: "Учётная запись в веб-чате не создана: " + r.chat.error }));
+      if (r.key) parts.push(secretBox("API-ключ", r.key.key, "Нужен для входа в эту панель и для подключения программ (1С, скрипты). Сохраните: больше он не покажется."));
+      login.value = ""; fullName.value = "";
+      await reload(...parts);
+    } catch (e) { fail(e); }
+  };
+  const form = el("div", { class: "card" },
+    el("h2", { text: "Новый сотрудник" }),
+    el("form", { class: "row", onsubmit: add },
+      el("div", {}, el("label", { text: "Имя и фамилия", for: "new-name" }), fullName),
+      el("div", {}, el("label", { text: "Рабочий e-mail — логин в чате", for: "new-login" }), login),
+      el("div", {}, el("label", { text: "Роль" }), role),
+      el("div", { class: "shrink" }, el("button", { type: "submit" }, "Добавить"))),
+    roleHint,
+    data.chat_enabled ? "" : el("div", { class: "notice warn", text: "Веб-чат не подключён к шлюзу: учётные записи в чате нужно заводить вручную (см. инструкцию администратора)." }));
+
+  // --- действия со строкой таблицы
+  const act = (fn) => async () => { try { await fn(); } catch (e) { fail(e); } };
+  const toggle = (u) => act(async () => {
+    if (u.active && !confirm(`Отключить: ${who(u)}? Ключи и вход в чат перестанут работать, история в журнале сохранится.`)) return;
+    const r = await api(`/admin/users/${encodeURIComponent(u.login)}`, { method: "PATCH", body: { active: !u.active } });
+    const note = r.chat && r.chat.ok === false && r.chat.error ? " Веб-чат: " + r.chat.error : "";
+    await reload(el("div", { class: "notice info", text: `${who(u)}: ${r.active ? "доступ включён" : "доступ отключён"}.${note}` }));
+  });
+  const changeRole = (u, select) => act(async () => {
+    if (select.value === u.role) return;
+    await api(`/admin/users/${encodeURIComponent(u.login)}`, { method: "PATCH", body: { role: select.value } });
+    await reload(el("div", { class: "notice info", text: `${who(u)}: роль изменена на «${roleName(select.value)}».` }));
+  });
+  const newKey = (u) => act(async () => {
+    const revoke = u.active_keys > 0 && confirm(`Отозвать прежние ключи ${u.login}? «Отмена» — оставить их действующими.`);
+    const r = await api(`/admin/users/${encodeURIComponent(u.login)}/keys`, { method: "POST", body: { revoke_existing: revoke } });
+    await reload(secretBox(`Новый API-ключ: ${who(u)}`, r.key,
+      revoke ? `Прежние ключи отозваны (${r.revoked.length}).` : "Прежние ключи продолжают действовать."));
+  });
+  const chatPassword = (u) => act(async () => {
+    const r = await api(`/admin/users/${encodeURIComponent(u.login)}/chat`, { method: "POST" });
+    await reload(secretBox(r.created ? `Вход в веб-чат создан: ${who(u)}` : `Новый пароль для веб-чата: ${who(u)}`,
+      `${r.email}  /  ${r.password}`, "Временный пароль показывается один раз."));
+  });
+  const rename = (u) => act(async () => {
+    const value = prompt(`Имя и фамилия для ${u.login}`, u.name || "");
+    if (value === null) return;
+    await api(`/admin/users/${encodeURIComponent(u.login)}`, { method: "PATCH", body: { name: value } });
+    await reload(el("div", { class: "notice info", text: value.trim() ? `Имя сохранено: ${value.trim()}.` : `Имя для ${u.login} удалено.` }));
+  });
+  const revokeKey = (u, k) => act(async () => {
+    if (!confirm(`Отозвать ключ ${k.key_id} (${who(u)})? Он сразу перестанет работать.`)) return;
+    await api(`/admin/keys/${k.key_id}`, { method: "DELETE" });
+    await reload(el("div", { class: "notice info", text: `Ключ ${k.key_id} отозван.` }));
+  });
+
+  const chatRoles = new Set(data.roles.filter((r) => r.chat).map((r) => r.name));
+  const rows = data.users.filter((u) => u.role !== "webui").map((u) => {
+    const self = u.login.toLowerCase() === me.login.toLowerCase();
+    const select = el("select", { disabled: self || u.role === "webui" ? "disabled" : null },
+      data.roles.map((r) => el("option", { value: r.name, text: roleName(r.name) })));
+    select.value = u.role;
+    select.addEventListener("change", changeRole(u, select));
+    const keys = u.keys.filter((k) => k.active);
+    return el("tr", {},
+      el("td", { class: "person-cell" },
+        el("b", { text: who(u) }),
+        u.name ? el("span", { text: u.login }) : "",
+        el("div", {}, el("button", { class: "edit-name", onclick: rename(u) }, u.name ? "изменить имя" : "указать имя"),
+          self ? el("span", { class: "muted", text: " (это вы)" }) : "")),
+      el("td", {}, select),
+      el("td", {}, el("span", { class: `badge ${u.active ? "ok" : "bad"}`, text: u.active ? "открыт" : "отключён" })),
+      el("td", { class: "nowrap" }, fmtDate(u.last_used_at)),
+      el("td", {}, keys.length ? keys.map((k) => el("div", { class: "nowrap" },
+          el("span", { class: "mono", text: k.key_id }), " ",
+          k.key_id === me.key_id ? el("span", { class: "muted", text: "(текущий)" })
+            : el("button", { class: "chip", onclick: revokeKey(u, k) }, "отозвать")))
+        : el("span", { class: "muted", text: "нет" })),
+      el("td", {}, el("div", { class: "actions" },
+        el("button", { class: "chip", onclick: newKey(u) }, "Новый ключ"),
+        data.chat_enabled && chatRoles.has(u.role) && u.login.includes("@")
+          ? el("button", { class: "chip", onclick: chatPassword(u) }, "Пароль для чата") : "",
+        self ? "" : el("button", { class: "chip", onclick: toggle(u) }, u.active ? "Отключить" : "Включить"))));
+  });
+  const table = el("div", { class: "card" },
+    el("h2", { text: `Сотрудники: ${data.users.filter((u) => u.role !== "webui").length}` }),
+    el("div", { class: "table-wrap" }, el("table", {},
+      el("thead", {}, el("tr", {}, ["Сотрудник", "Роль", "Доступ", "Последнее обращение", "Действующие ключи", "Действия"].map((h) => el("th", { text: h })))),
+      el("tbody", {}, rows))));
+
+  content.replaceChildren(form, output, table);
+}
+
+start("users.html", content, async (me) => {
+  if (!me.can_manage_users) {
+    content.replaceChildren(el("div", { class: "notice warn", text: "Управлять сотрудниками может только администратор." }));
+    return;
+  }
+  try { render(me, await api("/admin/users")); }
+  catch (e) { content.replaceChildren(el("div", { class: "notice error", text: e.message })); }
+});
+</script>
+</body>
+</html>

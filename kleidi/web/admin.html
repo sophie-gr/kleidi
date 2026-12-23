@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kleidi — панель аудитора</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top"><div class="wrap"></div></header>
+<main class="wrap">
+  <h1>Панель аудитора</h1>
+  <p class="lead">Сколько вопросов задают, куда они уходят, сколько стоит облако и не подделан ли журнал. Текст вопросов шлюз не хранит — только кто, когда, куда и какие виды данных были найдены.</p>
+  <div id="content"></div>
+</main>
+<script src="app.js"></script>
+<script>
+"use strict";
+const { el, api, fmtRub, fmtNum, ROLE_NAMES, DECISION_NAMES, PII_NAMES } = Kleidi;
+const content = document.getElementById("content");
+const SVG = "http://www.w3.org/2000/svg";
+
+function svg(tag, attrs, ...children) {
+  const n = document.createElementNS(SVG, tag);
+  for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+  for (const c of children) n.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  return n;
+}
+
+/** Столбчатая диаграмма по дням: локально / облако / отказы. */
+function timelineChart(timeline) {
+  const W = 1000, H = 220, pad = 28, gap = 6;
+  const max = Math.max(1, ...timeline.map((d) => d.local + d.cloud + d.refused));
+  const bw = (W - pad) / timeline.length - gap;
+  const chart = svg("svg", { viewBox: `0 0 ${W} ${H + 24}`, width: "100%", role: "img",
+    "aria-label": "Запросы по дням" });
+  chart.append(svg("text", { x: 0, y: 12, "font-size": 11, fill: "#6b7589" }, String(max)));
+  chart.append(svg("line", { x1: pad, x2: W, y1: H, y2: H, stroke: "#d6dce5" }));
+  timeline.forEach((d, i) => {
+    const x = pad + i * (bw + gap);
+    let y = H;
+    for (const [key, color] of [["local", "#1f6f54"], ["cloud", "#2d5faf"], ["refused", "#b23b2e"]]) {
+      const h = (d[key] / max) * (H - 16);
+      if (h > 0) {
+        y -= h;
+        chart.append(svg("rect", { x, y, width: bw, height: h, fill: color, rx: 2 },
+          svg("title", {}, `${d.day}: ${key === "local" ? "локально" : key === "cloud" ? "облако" : "отказы"} — ${d[key]}`)));
+      }
+    }
+    if (timeline.length <= 31 && (i % Math.ceil(timeline.length / 10) === 0 || i === timeline.length - 1))
+      chart.append(svg("text", { x: x + bw / 2, y: H + 16, "font-size": 11, fill: "#6b7589", "text-anchor": "middle" }, d.day.slice(5)));
+  });
+  return el("div", {}, chart, el("div", { class: "legend" },
+    el("span", {}, el("i", { style: "background:#1f6f54" }), "сервер офиса"),
+    el("span", {}, el("i", { style: "background:var(--cloud)" }), "облако"),
+    el("span", {}, el("i", { style: "background:var(--refused)" }), "отказы")));
+}
+
+function hbars(entries, label = (k) => k, cls = () => "") {
+  const max = Math.max(1, ...entries.map(([, v]) => v));
+  if (!entries.length) return el("p", { class: "muted", text: "Нет данных за период." });
+  return el("div", { class: "bars" }, entries.map(([k, v]) => el("div", { class: "bar" },
+    el("span", { text: label(k) }),
+    el("div", { class: "track" }, el("div", { class: `fill ${cls(k)}`, style: `width:${100 * v / max}%` })),
+    el("span", { class: "mono", text: fmtNum(v) }))));
+}
+
+/** Что означает правило — коротко, для подписи в статистике. */
+const RULE_SHORT = {
+  R1: "модель не разрешена роли", R2: "подмена инструкций — отказ", R3: "паспорт или карта — сервер офиса",
+  R4: "ПДн — в облако под метками", R5: "ПДн — сервер офиса", R6: "ПДн, сервер офиса недоступен — отказ",
+  R7: "выбрана локальная модель", R8: "бюджет исчерпан — сервер офиса", R9: "облако недоступно — сервер офиса",
+  R10: "выбрано облако или длинный вопрос", R11: "обычный вопрос — по умолчанию",
+};
+const RULE_CLASS = (k) => ({ R1: "over", R2: "over", R6: "over", R3: "local", R5: "local", R7: "local", R8: "local", R9: "local", R4: "cloud", R10: "cloud", R11: "cloud" }[k] || "");
+
+function budgetRows(items, nameFn) {
+  return el("div", { class: "bars" }, items.map((it) => {
+    const pct = it.budget_rub ? Math.min(100, 100 * it.spend_rub / it.budget_rub) : (it.spend_rub > 0 ? 100 : 0);
+    return el("div", { class: "bar", style: "grid-template-columns:minmax(120px,170px) 1fr minmax(150px,auto)" },
+      el("span", { text: nameFn(it), title: it.login || "" }),
+      el("div", { class: "track" }, el("div", { class: "fill" + (pct >= 100 ? " over" : ""), style: `width:${pct}%` })),
+      el("span", { class: "mono", text: `${fmtRub(it.spend_rub)} / ${fmtRub(it.budget_rub)}` }));
+  }));
+}
+
+function rulesList(rules) {
+  const entries = Object.entries(rules);
+  if (!entries.length) return el("p", { class: "muted", text: "Нет данных за период." });
+  const max = Math.max(1, ...entries.map(([, v]) => v));
+  return el("div", { class: "bars" }, entries.map(([k, v]) => el("div", { class: "bar", style: "grid-template-columns:minmax(150px,1.3fr) 1fr 40px" },
+    el("span", {}, el("span", { class: "mono", text: k }), " ", el("span", { class: "muted", text: RULE_SHORT[k] || "" })),
+    el("div", { class: "track" }, el("div", { class: `fill ${RULE_CLASS(k)}`, style: `width:${100 * v / max}%` })),
+    el("span", { class: "mono", text: fmtNum(v) }))));
+}
+
+async function overview(box) {
+  const period = el("select", {}, [7, 14, 30, 90].map((d) => el("option", { value: d, text: `${d} дней`, selected: d === 14 })));
+  const body = el("div");
+  const load = async () => {
+    const s = await api(`/admin/stats?days=${period.value}`);
+    const t = s.totals;
+    const stat = (label, value, hint) => el("div", { class: "card stat" },
+      el("div", { class: "label", text: label }), el("div", { class: "value", text: value }), hint ? el("div", { class: "hint", text: hint }) : "");
+    body.replaceChildren(
+      el("div", { class: "grid cols-4" },
+        stat("Запросов", fmtNum(t.requests), `отказов: ${fmtNum(t.refused)}`),
+        stat("С персональными данными", fmtNum(t.with_pii), t.requests ? `${Math.round(100 * t.with_pii / t.requests)}% запросов` : ""),
+        stat("Расходы на облако", fmtRub(t.cost_rub), `за ${s.days} дн.`),
+        stat("Время ответа", `${fmtNum(t.latency_p50_ms)} мс`, `медиана; 95-й процентиль — ${fmtNum(t.latency_p95_ms)} мс`)),
+      t.injection ? el("div", { class: "notice warn", text: `Запросов с признаками внедрения инструкций: ${t.injection}. Подробности — во вкладке «Журнал».` }) : "",
+      el("div", { class: "card" }, el("h2", { text: "Запросы по дням" }), timelineChart(s.timeline)),
+      el("div", { class: "grid cols-2" },
+        el("div", { class: "card" }, el("h2", { text: "Сработавшие правила маршрутизации" }),
+          rulesList(s.rules)),
+        el("div", { class: "card" }, el("h2", { text: "Найденные персональные данные" }),
+          hbars(Object.entries(s.pii_types), (k) => PII_NAMES[k] || k))),
+      el("div", { class: "grid cols-2" },
+        el("div", { class: "card" }, el("h2", { text: "Облачный бюджет ролей (месяц)" }),
+          budgetRows(s.roles.filter((r) => r.budget_rub > 0 || r.spend_rub > 0), (r) => ROLE_NAMES[r.role] || r.role)),
+        el("div", { class: "card" }, el("h2", { text: "Облачный бюджет сотрудников (месяц)" }),
+          s.users.filter((u) => u.budget_rub > 0 || u.spend_rub > 0).length
+            ? budgetRows(s.users.filter((u) => u.budget_rub > 0 || u.spend_rub > 0), (u) => u.name || u.login)
+            : el("p", { class: "muted", text: "Сотрудников с облачным бюджетом нет." }))),
+    );
+  };
+  period.addEventListener("change", load);
+  box.replaceChildren(el("div", { class: "row", style: "margin-bottom:12px;max-width:240px" },
+    el("div", {}, el("label", { text: "Период" }), period)), body);
+  await load();
+}
+
+async function journal(box) {
+  const login = el("input", { placeholder: "логин (необязательно)" });
+  const limit = el("select", {}, [50, 100, 500, 1000].map((n) => el("option", { value: n, text: n, selected: n === 100 })));
+  const verifyOut = el("span");
+  const table = el("div");
+  const load = async () => {
+    const q = new URLSearchParams({ limit: limit.value });
+    if (login.value.trim()) q.set("login", login.value.trim());
+    const { records } = await api(`/admin/audit?${q}`);
+    const cols = ["Время (UTC)", "Код", "Решение", "Правило", "Пользователь", "Роль", "Модель", "Бэкенд", "ПДн", "Причина", "Токены", "₽", "мс"];
+    table.replaceChildren(el("div", { class: "table-wrap" }, el("table", {},
+      el("thead", {}, el("tr", {}, cols.map((c) => el("th", { text: c })))),
+      el("tbody", {}, records.map((r) => el("tr", {},
+        el("td", { class: "mono nowrap", text: r.ts.slice(0, 19).replace("T", " ") }),
+        el("td", { text: r.status }),
+        el("td", {}, el("span", { class: `badge ${r.decision}`, text: DECISION_NAMES[r.decision] || r.decision })),
+        el("td", { text: r.rule || "—" }),
+        el("td", { text: r.login || "—" }),
+        el("td", { text: ROLE_NAMES[r.role] || r.role || "—" }),
+        el("td", { class: "mono", text: r.model || "—" }),
+        el("td", { text: r.backend || "—" }),
+        el("td", { text: r.pii_types ? r.pii_types.split(",").map((p) => PII_NAMES[p] || p).join(", ") : "—" }),
+        el("td", { class: "mono", text: (r.reason || "") + (r.injection ? " ⚠ injection" : "") }),
+        el("td", { class: "mono", text: r.tokens_in + r.tokens_out || "—" }),
+        el("td", { class: "mono", text: r.cost_rub ? r.cost_rub.toFixed(4) : "—" }),
+        el("td", { class: "mono", text: r.latency_ms || "—" })))))));
+  };
+  const verify = async () => {
+    const v = await api("/admin/audit/verify");
+    verifyOut.replaceChildren(v.ok
+      ? el("span", { class: "badge ok", text: `Журнал цел: ${v.records} записей` })
+      : el("span", { class: "badge bad", text: `Целостность нарушена в записи id=${v.broken_at}` }));
+  };
+  const exportCsv = async () => {
+    const csv = await api(`/admin/audit?format=csv&limit=1000`);
+    const url = URL.createObjectURL(new Blob(["﻿" + csv], { type: "text/csv;charset=utf-8" }));
+    el("a", { href: url, download: "kleidi-audit.csv" }).click();
+    URL.revokeObjectURL(url);
+  };
+  box.replaceChildren(
+    el("div", { class: "card" }, el("div", { class: "row" },
+      el("div", {}, el("label", { text: "Пользователь" }), login),
+      el("div", { class: "shrink" }, el("label", { text: "Записей" }), limit),
+      el("div", { class: "shrink" }, el("button", { onclick: load }, "Показать")),
+      el("div", { class: "shrink" }, el("button", { class: "secondary", onclick: exportCsv }, "Выгрузить CSV")),
+      el("div", { class: "shrink" }, el("button", { class: "secondary", onclick: verify }, "Проверить целостность"))),
+      el("div", { style: "margin-top:10px" }, verifyOut)),
+    table);
+  await load();
+}
+
+function render(me) {
+  if (!me.can_read_audit) {
+    content.replaceChildren(el("div", { class: "notice warn", text: "Панель доступна только ролям «аудитор» и «администратор»." }));
+    return;
+  }
+  const box = el("div");
+  const tabs = [["Обзор", overview], ["Журнал", journal]];
+  const buttons = tabs.map(([name, fn], i) => el("button", { class: i === 0 ? "active" : "", onclick: (ev) => {
+    buttons.forEach((b) => b.classList.remove("active"));
+    ev.target.classList.add("active");
+    fn(box).catch((e) => box.replaceChildren(el("div", { class: "notice error", text: e.message })));
+  } }, name));
+  content.replaceChildren(el("div", { class: "tabs" }, buttons), box);
+  overview(box).catch((e) => box.replaceChildren(el("div", { class: "notice error", text: e.message })));
+}
+Kleidi.start("admin.html", content, render);
+</script>
+</body>
+</html>
