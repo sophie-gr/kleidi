@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kleidi"
-version = "1.0.0"
+version = "1.1.0"
 description = "Гибридный шлюз управления доступом к генеративным языковым моделям для малого предприятия"
 requires-python = ">=3.12"
 readme = "README.md"

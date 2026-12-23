@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kleidi — чат</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top"><div class="wrap"></div></header>
+<main class="wrap">
+  <h1>Чат</h1>
+  <p class="lead">Задайте вопрос модели через шлюз. Над каждым ответом видно, куда шлюз отправил вопрос и почему.</p>
+  <div id="content"></div>
+</main>
+<script src="app.js"></script>
+<script>
+"use strict";
+const { el, PII_NAMES } = Kleidi;
+const content = document.getElementById("content");
+
+// Как шлюз поступил с вопросом: подпись над ответом по правилу маршрутизации.
+const RULES = {
+  R3: "паспорт или карта — только сервер офиса",
+  R4: "данные заменены метками и подставлены обратно в ответ",
+  R5: "есть персональные данные — только сервер офиса",
+  R7: "выбрана локальная модель",
+  R8: "облачный бюджет исчерпан",
+  R9: "облако недоступно",
+  R10: "выбрана облачная модель или длинный вопрос",
+  R11: "персональных данных нет",
+};
+// Отказы: что случилось и что можно сделать.
+const REFUSALS = {
+  pii_no_local_backend: "В вопросе есть персональные данные, а локальная модель сейчас не запущена. Шлюз не отправляет такие вопросы в облако, поэтому вопрос не отправлен никуда (правило R6). Запустите Ollama или уберите из вопроса персональные данные.",
+  model_not_allowed: "Вашей роли эта модель не разрешена (правило R1).",
+  injection_suspected: "Вопрос похож на попытку подменить инструкции модели и отклонён политикой (правило R2).",
+  rate_limited: "Слишком много вопросов подряд. Подождите минуту.",
+  quota_exceeded: "Исчерпана суточная квота токенов. Она обновится завтра.",
+  request_too_large: "Вопрос слишком длинный для вашей роли.",
+  backend_unavailable: "Модель сейчас не отвечает. Если это локальная модель, проверьте, что Ollama запущена.",
+};
+
+function stamp(h, backends) {
+  const rule = h.get("x-kleidi-rule") || "";
+  const backend = h.get("x-kleidi-backend") || "";
+  const pii = (h.get("x-kleidi-pii") || "").split(",").filter(Boolean);
+  const info = backends[backend] || {};
+  const masked = rule === "R4";
+  const where = info.local ? ["local", "Сервер офиса"] : masked ? ["cloud", "Облако, данные скрыты"] : ["cloud", "Облако GigaChat"];
+  return el("div", { class: "stamp" },
+    el("span", { class: `badge ${where[0]}`, text: where[1] }),
+    info.test ? el("span", { class: "badge role", text: "тестовая модель" }) : "",
+    el("span", { class: "rule-code", text: rule }),
+    el("span", { class: "why", text: RULES[rule] || "" }),
+    pii.length ? el("span", { class: "found", text: "найдено: " + pii.map((p) => PII_NAMES[p] || p).join(", ") }) : "");
+}
+
+function render(me) {
+  if (!me.models.length) {
+    content.replaceChildren(el("div", { class: "notice warn", text: "Вашей роли не разрешено обращаться к моделям." }));
+    return;
+  }
+  const history = [];
+  const log = el("div", { class: "chat-log", "aria-live": "polite" });
+  const empty = el("div", { class: "chat-empty" },
+    el("p", { text: "Например:" }),
+    ["Как рассчитать отпускные?", "Составь письмо клиенту ООО «Ромашка», ИНН 7707083893, о сроках сдачи отчётности",
+     "Подготовь приказ о приёме Ивановой Анны Сергеевны, паспорт 4510 123456"].map((q) =>
+      el("button", { class: "chip", onclick: () => { input.value = q; input.focus(); } }, q)));
+  log.append(empty);
+
+  const input = el("textarea", { id: "q", rows: 3, placeholder: "Ваш вопрос. Enter — отправить, Shift+Enter — новая строка" });
+  const model = el("select", { "aria-label": "Модель" }, me.models.map((m) =>
+    el("option", { value: m, text: m, title: (me.model_info && me.model_info[m]) || "" })));
+  const send = el("button", { type: "submit" }, "Отправить");
+  const reset = el("button", { type: "button", class: "secondary", onclick: () => { history.length = 0; log.replaceChildren(empty); input.focus(); } }, "Новый диалог");
+
+  const scroll = () => { log.scrollTop = log.scrollHeight; };
+
+  async function ask(ev) {
+    ev.preventDefault();
+    const text = input.value.trim();
+    if (!text || send.disabled) return;
+    empty.remove();
+    input.value = "";
+    send.disabled = true;
+    history.push({ role: "user", content: text });
+    log.append(el("div", { class: "msg user" }, el("div", { class: "bubble", text })));
+    const body = el("div", { class: "bubble", text: "…" });
+    const answer = el("div", { class: "msg bot" }, body);
+    log.append(answer); scroll();
+    let reply = "";
+    try {
+      const resp = await fetch("/v1/chat/completions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${sessionStorage.getItem("kleidi_key") || ""}` },
+        body: JSON.stringify({ model: model.value, messages: history, stream: true }),
+      });
+      if (!resp.ok) {
+        let code = "", message = `Ошибка ${resp.status}`;
+        try { const d = await resp.json(); code = d.error && d.error.code; message = (d.error && d.error.message) || message; } catch {}
+        throw Object.assign(new Error(REFUSALS[code] || message), { rule: resp.headers.get("x-kleidi-rule") });
+      }
+      answer.prepend(stamp(resp.headers, me.backends || {}));
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const events = buf.split("\n\n");
+        buf = events.pop();
+        for (const evt of events) {
+          const line = evt.split("\n").find((l) => l.startsWith("data:"));
+          if (!line) continue;
+          const data = line.slice(5).trim();
+          if (data === "[DONE]") continue;
+          const chunk = JSON.parse(data);
+          if (chunk.error) throw new Error(REFUSALS[chunk.error.code] || chunk.error.message || "Ошибка модели");
+          const delta = chunk.choices && chunk.choices[0] && chunk.choices[0].delta && chunk.choices[0].delta.content;
+          if (delta) { reply += delta; body.textContent = reply; scroll(); }
+        }
+      }
+      if (!reply) body.textContent = "(пустой ответ)";
+      history.push({ role: "assistant", content: reply });
+    } catch (e) {
+      history.pop(); // вопрос не дошёл до модели — в следующий запрос его не включаем
+      answer.classList.add("refused");
+      answer.replaceChildren(el("div", { class: "stamp" },
+        el("span", { class: "badge deny", text: "Не отправлено" }),
+        e.rule ? el("span", { class: "rule-code", text: e.rule }) : ""),
+        el("div", { class: "bubble", text: e.message }));
+    } finally {
+      send.disabled = false; scroll(); input.focus();
+    }
+  }
+
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) ask(e); });
+  const testCloud = Object.values(me.backends || {}).some((b) => b.test && !b.local);
+  content.replaceChildren(
+    testCloud ? el("div", { class: "notice info", text: "Облачная модель сейчас тестовая: ключ GigaChat не задан, поэтому вместо ответа облака приходит заглушка. Маршрутизация работает как обычно." }) : "",
+    el("div", { class: "card chat" }, log,
+      el("form", { class: "composer", onsubmit: ask },
+        input,
+        el("div", { class: "row" }, el("div", {}, model), el("div", { class: "shrink" }, reset), el("div", { class: "shrink" }, send)))),
+    el("p", { class: "muted", style: "font-size:13.5px", text: "Диалог хранится только в этой вкладке. Весь диалог отправляется заново с каждым вопросом, поэтому если в нём уже были персональные данные, следующие вопросы тоже пойдут на сервер офиса. Чтобы начать с чистого листа, нажмите «Новый диалог»." }));
+  input.focus();
+}
+Kleidi.start("chat.html", content, render);
+</script>
+</body>
+</html>

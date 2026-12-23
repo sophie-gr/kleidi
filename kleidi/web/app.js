@@ -78,7 +78,7 @@ const Kleidi = (() => {
 
   function header(active) {
     const top = document.querySelector("header.top .wrap");
-    const links = [["index.html", "Мой доступ"], ["sandbox.html", "Песочница"], ["admin.html", "Панель аудитора"]];
+    const links = [["index.html", "Мой доступ"], ["chat.html", "Чат"], ["sandbox.html", "Песочница"], ["admin.html", "Панель аудитора"]];
     const logo = el("a", { class: "logo", href: "index.html", "aria-label": "Kleidi — на главную" }, "Kleidi");
     logo.prepend(keyIcon());
     logo.firstChild.style.color = "#c9a24f";

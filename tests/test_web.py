@@ -123,7 +123,7 @@ def test_root_redirects_to_ui(env):
 
 
 def test_ui_pages_are_served(env):
-    for page in ("/ui/", "/ui/sandbox.html", "/ui/admin.html", "/ui/app.js", "/ui/style.css"):
+    for page in ("/ui/", "/ui/chat.html", "/ui/sandbox.html", "/ui/admin.html", "/ui/app.js", "/ui/style.css"):
         r = env.client.get(page)
         assert r.status_code == 200, page
     assert "Kleidi" in env.client.get("/ui/").text
@@ -173,3 +173,20 @@ def test_cors_other_origin_rejected(tmp_path):
 def test_cors_disabled_by_default(env):
     r = env.client.options("/v1/models", headers={"Origin": "http://localhost:3000", **PREFLIGHT})
     assert "access-control-allow-origin" not in r.headers
+
+
+# --- чат ----------------------------------------------------------------------------------
+
+def test_me_marks_test_backends(env):
+    me = env.client.get("/me", headers=env.auth(env.key("anna"))).json()
+    assert all("test" in b and "local" in b for b in me["backends"].values())
+
+
+def test_chat_stream_carries_route_headers(env):
+    """Страница «Чат» берёт маршрут из заголовков потокового ответа."""
+    r = env.client.post("/v1/chat/completions", headers=env.auth(env.key("anna")),
+                        json={"model": "assistant", "stream": True,
+                              "messages": [{"role": "user", "content": "СНИЛС 112-233-445 95"}]})
+    assert r.status_code == 200
+    assert r.headers["x-kleidi-rule"] == "R5" and r.headers["x-kleidi-backend"] == "local"
+    assert "snils" in r.headers["x-kleidi-pii"] and "data: [DONE]" in r.text

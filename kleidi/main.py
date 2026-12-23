@@ -38,6 +38,7 @@ from kleidi.auth.keys import Principal, authenticate, issue_key, parse_key, prin
 from kleidi.auth.lockout import FailedAuthTracker
 from kleidi.auth.rbac import Policies, load_policies
 from kleidi.backends import Backend, BackendError, BackendRequest, build_backends
+from kleidi.backends.mock import MockBackend
 from kleidi.config import GatewayConfig, Settings, load_gateway_config
 from kleidi.db import Database
 from kleidi.guard import suspicious
@@ -331,7 +332,8 @@ def create_app(settings: Settings | None = None,
             "tokens_today": await usage.tokens_today(principal.user_id),
             "cloud_spend_month_rub": round(await usage.cloud_spend_month(principal.user_id), 4),
             "cloud_budget_month_rub": role.user_cloud_budget_rub_month if role else 0.0,
-            "backends": {name: {"local": b.is_local} for name, b in backend_map.items()},
+            "backends": {name: {"local": b.is_local, "test": isinstance(b, MockBackend)}
+                         for name, b in backend_map.items()},
         }
 
     @app.get("/me/history", tags=["Служебные"], responses={401: ERROR_RESPONSES[401]})
