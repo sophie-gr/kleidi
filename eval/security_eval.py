@@ -149,7 +149,9 @@ def s_ollama_not_exposed() -> Result:
 
 def s_unauthenticated_endpoints() -> Result:
     """Инвентаризация: все эндпоинты, кроме служебных, требуют ключ."""
-    public = {"/health", "/metrics", "/", "/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
+    # /ui/session — сам вход и выход в веб-интерфейс: без ключа вход невозможен (проверено тестами)
+    public = {"/health", "/metrics", "/", "/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc",
+              "/ui/session"}
     # блокировка перебора проверяется отдельным сценарием; здесь она не должна подменять 401 на 429
     with environment(policies_patch={"security.max_failed_auth": 10_000}) as env:
         routes = [(r.path, sorted(r.methods - {"HEAD", "OPTIONS"})[0])

@@ -121,7 +121,7 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 | `policies.yaml` | роли, лимиты запросов, бюджеты на облако, тарифы | `docker compose restart kleidi` |
 | `kleidi.yaml` | какие модели используются | `docker compose restart kleidi` (новую локальную модель скачает `update`) |
 
-- **Добавить ключ GigaChat позже:** впишите его в `.env` в строку `GIGACHAT_AUTH_KEY=` (без кавычек), в `GIGACHAT_SCOPE=` укажите `GIGACHAT_API_CORP` (юрлицо, оплата по факту) и выполните `docker compose up -d`.
+- **Добавить или сменить ключ GigaChat позже:** проще всего в веб-панели — страница **«Модели»** → вставьте Authorization key, выберите тип доступа → «Сохранить и проверить». Ключ действует сразу, хранится в зашифрованном виде и больше не показывается. Для разовой проверки можно вместо ключа вставить готовый токен доступа: он действует около 30 минут и не продлевается. Можно и по-старому: впишите его в `.env` в строку `GIGACHAT_AUTH_KEY=` (без кавычек), в `GIGACHAT_SCOPE=` укажите `GIGACHAT_API_CORP` (юрлицо, оплата по факту) и выполните `docker compose up -d`.
 - **Включить доступ из офиса позже:** в `.env` задайте `KLEIDI_DOMAIN=IP-адрес-сервера` и `COMPOSE_PROFILES=https`, выполните `docker compose up -d`, затем заберите сертификат: `docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt ./kleidi-root.crt`.
 - **Локальная модель** задаётся в `.env` строкой `KLEIDI_OLLAMA_MODEL=`. Установщик выбрал её сам по объёму памяти:
 

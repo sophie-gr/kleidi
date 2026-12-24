@@ -70,14 +70,30 @@ class GigaChatTokenManager:
             return self._token
 
 
+class StaticToken:
+    """Готовый токен доступа, введённый администратором: не обновляется.
+
+    Токен GigaChat действует около 30 минут; после этого запросы получают отказ,
+    и нужно ввести новый токен или ключ авторизации.
+    """
+
+    def __init__(self, token: str) -> None:
+        self._token = token
+
+    async def get(self) -> str:
+        return self._token
+
+
 class GigaChatBackend(OpenAICompatBackend):
     def __init__(self, name: str, base_url: str, model: str, auth_key: str,
                  scope: str, oauth_url: str, timeout: float = 60.0,
                  verify: bool | str | ssl.SSLContext = True,
-                 client: httpx.AsyncClient | None = None) -> None:
+                 client: httpx.AsyncClient | None = None, access_token: str = "") -> None:
         super().__init__(name=name, base_url=base_url, model=model,
                          timeout=timeout, verify=verify, client=client)
-        self.tokens = GigaChatTokenManager(self._client, oauth_url, auth_key, scope)
+        self.tokens: GigaChatTokenManager | StaticToken = (
+            GigaChatTokenManager(self._client, oauth_url, auth_key, scope) if auth_key
+            else StaticToken(access_token))
 
     async def _auth_headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {await self.tokens.get()}"}

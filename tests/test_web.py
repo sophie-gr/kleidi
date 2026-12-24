@@ -123,7 +123,7 @@ def test_root_redirects_to_ui(env):
 
 
 def test_ui_pages_are_served(env):
-    for page in ("/ui/", "/ui/chat.html", "/ui/sandbox.html", "/ui/admin.html", "/ui/app.js", "/ui/style.css"):
+    for page in ("/ui/", "/ui/chat.html", "/ui/models.html", "/ui/sandbox.html", "/ui/admin.html", "/ui/app.js", "/ui/style.css"):
         r = env.client.get(page)
         assert r.status_code == 200, page
     assert "Kleidi" in env.client.get("/ui/").text

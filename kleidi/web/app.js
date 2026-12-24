@@ -1,21 +1,26 @@
 /* Общие функции веб-интерфейса Kleidi.
- * Ключ хранится только в sessionStorage: он стирается при закрытии вкладки
- * и не отправляется никуда, кроме самого шлюза. */
+ * Вход — по API-ключу один раз на браузер: шлюз выдаёт cookie сессии (HttpOnly,
+ * скрипты страницы её не видят), все вкладки работают под одним пользователем,
+ * а «Выйти» завершает сессию во всех вкладках. */
 "use strict";
 
 const Kleidi = (() => {
-  const STORE = "kleidi_key";
-  const getKey = () => { try { return sessionStorage.getItem(STORE) || ""; } catch { return ""; } };
-  const setKey = (k) => { try { sessionStorage.setItem(STORE, k); } catch {} };
-  const clearKey = () => { try { sessionStorage.removeItem(STORE); } catch {} };
+  // Заголовок, без которого шлюз не примет cookie сессии (защита от подделки запросов).
+  const UI_HEADERS = { "X-Kleidi-UI": "1" };
+  // Другие вкладки узнают о входе и выходе через событие storage и перезагружаются.
+  const SIGNAL = "kleidi_auth";
+  const signal = () => { try { localStorage.setItem(SIGNAL, String(Date.now())); } catch {} };
+  window.addEventListener("storage", (e) => { if (e.key === SIGNAL) location.reload(); });
+  let signedIn = false;
 
   async function api(path, options = {}) {
-    const headers = { ...(options.headers || {}), Authorization: `Bearer ${getKey()}` };
+    const headers = { ...(options.headers || {}), ...UI_HEADERS };
     if (options.body && typeof options.body !== "string") {
       headers["Content-Type"] = "application/json";
       options.body = JSON.stringify(options.body);
     }
-    const resp = await fetch(path, { ...options, headers });
+    const resp = await fetch(path, { ...options, headers, credentials: "same-origin" });
+    if (resp.status === 401 && signedIn) { location.reload(); throw new Error("Сессия завершена"); }
     const type = resp.headers.get("content-type") || "";
     const data = type.includes("json") ? await resp.json() : await resp.text();
     if (!resp.ok) {
@@ -76,41 +81,43 @@ const Kleidi = (() => {
     return svg;
   }
 
-  function header(active) {
+  // Разделы и кому они доступны: в меню видны только разделы, разрешённые роли.
+  const PAGES = [
+    ["index.html", "Мой доступ", () => true],
+    ["chat.html", "Чат", (me) => me.models.length > 0],
+    ["sandbox.html", "Песочница", (me) => me.models.length > 0],
+    ["admin.html", "Панель аудитора", (me) => me.can_read_audit],
+    ["users.html", "Сотрудники", (me) => me.can_manage_users],
+    ["models.html", "Модели", (me) => me.can_manage_users],
+  ];
+
+  function header(active, me) {
     const top = document.querySelector("header.top .wrap");
-    const links = [["index.html", "Мой доступ"], ["chat.html", "Чат"], ["sandbox.html", "Песочница"], ["admin.html", "Панель аудитора"]];
     const logo = el("a", { class: "logo", href: "index.html", "aria-label": "Kleidi — на главную" }, "Kleidi");
     logo.prepend(keyIcon());
     logo.firstChild.style.color = "#c9a24f";
+    const links = me ? PAGES.filter(([, , allowed]) => allowed(me)) : [];
     top.replaceChildren(
       logo,
       el("nav", { class: "main" }, links.map(([href, name]) =>
         el("a", { href, class: href === active ? "active" : "" }, name))),
-      el("div", { class: "who", id: "who" }),
+      el("div", { class: "who" }, me ? [
+        el("div", { class: "person" }, el("b", { text: me.name || me.login }),
+          el("span", { text: ROLE_NAMES[me.role] || me.role })),
+        el("button", { onclick: logout }, "Выйти"),
+      ] : []),
     );
   }
 
+  async function logout() {
+    try { await fetch("/ui/session", { method: "DELETE", credentials: "same-origin" }); } catch {}
+    signal();
+    location.href = "index.html";
+  }
+
   async function whoami() {
-    const box = document.getElementById("who");
-    if (!getKey()) { box.replaceChildren(); return null; }
-    try {
-      const me = await api("/me");
-      const nav = document.querySelector("nav.main");
-      if (me.can_manage_users && nav && !nav.querySelector('a[href="users.html"]')) {
-        const here = location.pathname.endsWith("users.html");
-        nav.append(el("a", { href: "users.html", class: here ? "active" : "" }, "Сотрудники"));
-      }
-      box.replaceChildren(
-        el("div", { class: "person" }, el("b", { text: me.name || me.login }),
-          el("span", { text: ROLE_NAMES[me.role] || me.role })),
-        el("button", { onclick: () => { clearKey(); location.reload(); } }, "Выйти"),
-      );
-      return me;
-    } catch (e) {
-      if (e.status === 401) clearKey();
-      box.replaceChildren();
-      return null;
-    }
+    try { return await api("/me"); }
+    catch { return null; }
   }
 
   /** Форма ввода ключа; после входа вызывает onReady(me). */
@@ -119,14 +126,20 @@ const Kleidi = (() => {
     const msg = el("div");
     const submit = async (ev) => {
       ev.preventDefault();
-      setKey(input.value.trim());
-      const me = await whoami();
-      if (me) { container.replaceChildren(); onReady(me); }
-      else msg.replaceChildren(el("div", { class: "notice error", text: "Ключ не принят: неверный, отозван или истёк." }));
+      try {
+        await api("/ui/session", { method: "POST", body: { key: input.value.trim() } });
+      } catch (e) {
+        msg.replaceChildren(el("div", { class: "notice error", text: e.status === 429
+          ? "Слишком много неудачных попыток. Подождите 15 минут."
+          : "Ключ не принят: неверный, отозван или истёк." }));
+        return;
+      }
+      signal();
+      location.reload();
     };
     container.replaceChildren(el("div", { class: "card login-card" },
       el("h2", { text: "Войдите по API-ключу" }),
-      el("p", { class: "muted", text: "Ключ выдаёт администратор на странице «Сотрудники». Он хранится только в этой вкладке и стирается, когда вы её закрываете." }),
+      el("p", { class: "muted", text: "Ключ выдаёт администратор на странице «Сотрудники». После входа браузер помнит вас 8 часов во всех вкладках; «Выйти» завершает вход везде." }),
       el("form", { class: "row", onsubmit: submit },
         el("div", {}, el("label", { text: "API-ключ" }), input),
         el("div", { class: "shrink" }, el("button", { type: "submit" }, "Войти"))),
@@ -134,9 +147,21 @@ const Kleidi = (() => {
   }
 
   async function start(active, container, onReady) {
-    header(active);
     const me = await whoami();
-    if (me) onReady(me); else loginForm(container, onReady);
+    header(active, me);
+    if (!me) {
+      // Без входа страница ничего не показывает, кроме формы входа.
+      document.querySelectorAll("main > :not(#content)").forEach((n) => { n.hidden = true; });
+      loginForm(container, onReady);
+      return;
+    }
+    signedIn = true;
+    const page = PAGES.find(([href]) => href === active);
+    if (page && !page[2](me)) {
+      container.replaceChildren(el("div", { class: "notice warn", text: "Этот раздел недоступен для вашей роли." }));
+      return;
+    }
+    onReady(me);
   }
 
   /** Рубли; суммы меньше рубля — до 4 знаков, иначе копейки облачных запросов не видны. */

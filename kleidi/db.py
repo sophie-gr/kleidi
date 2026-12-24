@@ -1,7 +1,8 @@
 """Хранилище шлюза: SQLite через SQLAlchemy (асинхронный драйвер aiosqlite).
 
 Таблицы: пользователи, API-ключи (только хеши секретов), учёт потребления,
-журнал аудита (только добавление записей).
+журнал аудита (только добавление записей), сессии веб-интерфейса,
+зашифрованные секреты, заданные администратором в интерфейсе.
 Отдельный сервер СУБД не нужен: база — один файл (требование NFR-05).
 """
 
@@ -11,7 +12,7 @@ from datetime import date, datetime, timezone
 
 from sqlalchemy import (
     event,
-    Boolean, Date, DateTime, Float, ForeignKey, Integer, String, UniqueConstraint, text,
+    Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint, text,
 )
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -54,6 +55,29 @@ class ApiKey(Base):
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     user: Mapped[User] = relationship(back_populates="keys")
+
+
+class WebSession(Base):
+    """Сессия веб-интерфейса: одна на браузер, действует, пока действует ключ входа."""
+
+    __tablename__ = "web_sessions"
+
+    token_hmac: Mapped[str] = mapped_column(String(64), primary_key=True)
+    key_id: Mapped[str] = mapped_column(ForeignKey("api_keys.key_id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class StoredSecret(Base):
+    """Секрет, заданный в интерфейсе (ключ облака). Хранится только зашифрованным."""
+
+    __tablename__ = "secrets"
+
+    name: Mapped[str] = mapped_column(String(64), primary_key=True)
+    ciphertext: Mapped[str] = mapped_column(Text)
+    hint: Mapped[str] = mapped_column(String(16), default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_by: Mapped[str] = mapped_column(String(64), default="")
 
 
 class Usage(Base):

@@ -94,7 +94,8 @@ function render(me) {
     try {
       const resp = await fetch("/v1/chat/completions", {
         method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${sessionStorage.getItem("kleidi_key") || ""}` },
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json", "X-Kleidi-UI": "1" },
         body: JSON.stringify({ model: model.value, messages: history, stream: true }),
       });
       if (!resp.ok) {

@@ -13,12 +13,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime
+from typing import Callable, Literal
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Query, Request
@@ -36,10 +38,13 @@ from kleidi import __version__
 from kleidi.audit import AuditEvent, AuditLogger, fetch_records, to_csv, verify_chain
 from kleidi.auth.keys import Principal, authenticate, issue_key, parse_key, principal_for_login, revoke_key
 from kleidi.auth.lockout import FailedAuthTracker
+from kleidi.auth import sessions as web_sessions
 from kleidi.auth.rbac import Policies, load_policies
-from kleidi.backends import Backend, BackendError, BackendRequest, build_backends
+from kleidi.backends import Backend, BackendError, BackendRequest, build_backend, build_backends, build_gigachat
+from kleidi.backends.diagnose import diagnose
 from kleidi.backends.mock import MockBackend
-from kleidi.config import GatewayConfig, Settings, load_gateway_config
+from kleidi.config import BackendConfig, GatewayConfig, Settings, load_gateway_config
+from kleidi import secret_store
 from kleidi.db import Database
 from kleidi.guard import suspicious
 from kleidi.integrations.openwebui import ROLE_ADMIN, ROLE_PENDING, ROLE_USER, ChatAccountError, OpenWebUI, display_name
@@ -106,6 +111,26 @@ class KeyRequest(BaseModel):
     revoke_existing: bool = Field(False, description="Отозвать прежние ключи сотрудника")
 
 
+class LoginRequest(BaseModel):
+    key: str = Field(min_length=1, max_length=128, description="API-ключ вида kl_xxxxxxxx_…")
+
+
+GIGACHAT_SCOPES = ("GIGACHAT_API_PERS", "GIGACHAT_API_B2B", "GIGACHAT_API_CORP")
+
+
+class CloudKeyRequest(BaseModel):
+    mode: Literal["auth_key", "access_token"] = Field(
+        "auth_key", description="auth_key — ключ авторизации, токен обновляется сам; "
+                                "access_token — готовый токен доступа на ~30 минут")
+    auth_key: str = Field("", max_length=512,
+                          description="Ключ авторизации GigaChat (строка «Authorization key»)")
+    scope: Literal["GIGACHAT_API_PERS", "GIGACHAT_API_B2B", "GIGACHAT_API_CORP"] = "GIGACHAT_API_PERS"
+    access_token: str = Field("", max_length=8192, description="Готовый токен доступа GigaChat")
+
+
+PROBE_TEXT = "Ответь одним словом: работает?"
+
+
 class SandboxRequest(BaseModel):
     text: str = Field(min_length=1, max_length=20000)
     model: str = "assistant"
@@ -131,7 +156,8 @@ def create_app(settings: Settings | None = None,
                backends: dict[str, Backend] | None = None,
                policies: Policies | None = None,
                db: Database | None = None,
-               chat: OpenWebUI | None = None) -> FastAPI:
+               chat: OpenWebUI | None = None,
+               cloud_factory: Callable[[str, BackendConfig, dict], Backend] | None = None) -> FastAPI:
     """Фабрика приложения: в тестах можно подставить свои компоненты."""
     settings = settings or Settings()
     if not settings.kleidi_key_pepper:
@@ -145,6 +171,9 @@ def create_app(settings: Settings | None = None,
         chat = OpenWebUI(settings.openwebui_url, settings.openwebui_admin_email,
                          settings.openwebui_admin_password)
     router = Router(config, backend_map, policies)
+    # Ключ GigaChat можно задать на странице «Модели»: тогда бэкенд пересоздаётся на лету.
+    make_cloud = cloud_factory or (lambda n, c, secret: build_gigachat(n, c, settings, **secret))
+    retired: list[Backend] = []  # заменённые бэкенды: закрываются при остановке шлюза
     usage = UsageService(db, policies)
     rate_limiter = RateLimiter()
     lockout = FailedAuthTracker(policies.security.max_failed_auth,
@@ -153,6 +182,21 @@ def create_app(settings: Settings | None = None,
     audit = AuditLogger(db)
     metrics = Metrics()
     metrics_allow = {h.strip() for h in settings.kleidi_metrics_allow.split(",") if h.strip()}
+
+    def secret_name(backend_name: str) -> str:
+        return f"backend:{backend_name}"
+
+    def swap_backend(name: str, new: Backend) -> None:
+        """Заменить бэкенд без перезапуска: маршрутизатор сразу видит новый."""
+        old = backend_map.get(name)
+        backend_map[name] = new
+        if router.cloud is old:
+            router.cloud = new
+        if router.local is old:
+            router.local = new
+        router._health.pop(name, None)
+        if old is not None:
+            retired.append(old)
 
     async def record(event: AuditEvent) -> None:
         """Записать событие в журнал и метрики. Сбой журнала не прерывает работу шлюза,
@@ -166,8 +210,15 @@ def create_app(settings: Settings | None = None,
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         await db.create_all()
+        for name, cfg in config.backends.items():  # ключи облака, сохранённые в интерфейсе
+            if cfg.type == "gigachat" and (saved := await secret_store.get(db, secret_name(name), settings.kleidi_key_pepper)):
+                try:
+                    swap_backend(name, make_cloud(name, cfg, saved))
+                    log.info("Ключ облака %r взят из настроек веб-интерфейса", name)
+                except Exception:  # noqa: BLE001
+                    log.exception("Не удалось подключить облако %r с ключом из интерфейса", name)
         yield
-        for backend in backend_map.values():
+        for backend in [*backend_map.values(), *retired]:
             await backend.aclose()
         if chat is not None:
             await chat.close()
@@ -220,6 +271,11 @@ def create_app(settings: Settings | None = None,
         principal = None
         if credentials is not None:
             principal = await authenticate(db, credentials.credentials, settings.kleidi_key_pepper)
+        elif (token := request.cookies.get(web_sessions.COOKIE)) and \
+                request.headers.get(web_sessions.UI_HEADER) == "1":
+            # Веб-интерфейс: cookie сессии принимается только вместе с заголовком X-Kleidi-UI,
+            # который сторонний сайт не может добавить к запросу (защита от CSRF).
+            principal = await web_sessions.session_principal(db, token, settings.kleidi_key_pepper)
         if principal is None:
             lockout.register_failure(ip)
             parsed = parse_key(credentials.credentials) if credentials else None
@@ -310,6 +366,41 @@ def create_app(settings: Settings | None = None,
                           _: Principal = Depends(audit_reader)) -> dict:
         """Сводная статистика для веб-панели: запросы, правила, ПДн, расходы и бюджеты."""
         return await collect_stats(db, policies, days)
+
+    # --- вход в веб-интерфейс ----------------------------------------------------------
+
+    @app.post("/ui/session", tags=["Веб-интерфейс"], responses={401: ERROR_RESPONSES[401]})
+    async def ui_login(body: LoginRequest, request: Request) -> JSONResponse:
+        """Войти по API-ключу: браузер получает cookie сессии на 8 часов, общую для всех вкладок."""
+        ip = client_ip(request)
+        if lockout.is_locked(ip):
+            raise GatewayError(429, "too_many_failed_attempts",
+                               "Слишком много неудачных попыток входа", "rate_limit_error")
+        principal = await authenticate(db, body.key.strip(), settings.kleidi_key_pepper)
+        role = policies.role(principal.role) if principal else None
+        if principal is None or role is None or role.act_for_users:
+            lockout.register_failure(ip)
+            parsed = parse_key(body.key.strip())
+            await record(AuditEvent(ip=ip, status=401, decision="auth_failed",
+                                    key_id=parsed[0] if parsed else None, reason="invalid_api_key"))
+            raise GatewayError(401, "invalid_api_key", "Ключ не принят: неверный, отозван или истёк",
+                               "authentication_error")
+        lockout.register_success(ip)
+        token = await web_sessions.create_session(db, principal, settings.kleidi_key_pepper)
+        resp = JSONResponse({"login": principal.login})
+        https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+        resp.set_cookie(web_sessions.COOKIE, token, max_age=int(web_sessions.LIFETIME.total_seconds()),
+                        httponly=True, samesite="strict", secure=https, path="/")
+        return resp
+
+    @app.delete("/ui/session", tags=["Веб-интерфейс"])
+    async def ui_logout(request: Request) -> JSONResponse:
+        """Выйти: сессия удаляется на сервере, cookie стирается во всех вкладках браузера."""
+        await web_sessions.end_session(db, request.cookies.get(web_sessions.COOKIE, ""),
+                                       settings.kleidi_key_pepper)
+        resp = JSONResponse({"ok": True})
+        resp.delete_cookie(web_sessions.COOKIE, path="/")
+        return resp
 
     @app.get("/me", tags=["Служебные"], responses={401: ERROR_RESPONSES[401]})
     async def me(principal: Principal = Depends(current_principal)) -> dict:
@@ -507,6 +598,92 @@ def create_app(settings: Settings | None = None,
             raise GatewayError(502, "chat_error", str(exc)) from exc
         await admin_event(request, actor, f"chat_{'create' if created else 'password'}:{user.login}")
         return {"email": user.login, "password": password, "created": created}
+
+    # --- модели и ключ облака (веб-панель администратора) -------------------------------
+
+    def admin_backend(name: str) -> tuple[Backend, BackendConfig]:
+        backend, cfg = backend_map.get(name), config.backends.get(name)
+        if backend is None or cfg is None:
+            raise GatewayError(404, "backend_not_found", "Такой модели нет в kleidi.yaml")
+        return backend, cfg
+
+    async def backend_view(name: str) -> dict:
+        backend, cfg = admin_backend(name)
+        view = {"name": name, "local": backend.is_local, "type": cfg.type,
+                "model": getattr(backend, "model", "") or cfg.model,
+                "test": isinstance(backend, MockBackend)}
+        if cfg.type == "gigachat":
+            saved = await secret_store.info(db, secret_name(name))
+            stored = await secret_store.get(db, secret_name(name), settings.kleidi_key_pepper) if saved else None
+            source = "ui" if stored else "env" if settings.gigachat_auth_key else "none"
+            view["key"] = {
+                "source": source,
+                "mode": "access_token" if stored and stored.get("access_token") else "auth_key",
+                "hint": saved.hint if source == "ui" else secret_store.hint_of(settings.gigachat_auth_key) if source == "env" else "",
+                "scope": (stored or {}).get("scope") or settings.gigachat_scope,
+                "updated_at": saved.updated_at.isoformat() if source == "ui" else None,
+                "updated_by": saved.updated_by if source == "ui" else None,
+                "unreadable": bool(saved and not stored),  # зашифрован другим KLEIDI_KEY_PEPPER
+                "scopes": list(GIGACHAT_SCOPES),
+            }
+        return view
+
+    @app.get("/admin/backends", tags=["Сотрудники"],
+             responses={401: ERROR_RESPONSES[401], 403: {"description": "Только администратор"}})
+    async def backends_list(_: Principal = Depends(user_manager)) -> dict:
+        """Модели шлюза и состояние ключа облака (сам ключ не выдаётся — только 4 последних символа)."""
+        return {"backends": [await backend_view(name) for name in config.backends if name in backend_map]}
+
+    @app.put("/admin/backends/{name}/key", tags=["Сотрудники"],
+             responses={401: ERROR_RESPONSES[401], 403: {"description": "Только администратор"}})
+    async def backend_set_key(name: str, body: CloudKeyRequest, request: Request,
+                              actor: Principal = Depends(user_manager)) -> dict:
+        """Задать ключ GigaChat. Ключ шифруется в базе и действует сразу, без перезапуска шлюза."""
+        _, cfg = admin_backend(name)
+        if cfg.type != "gigachat":
+            raise GatewayError(400, "key_not_supported", "Ключ задаётся только для облака GigaChat")
+        if body.mode == "auth_key":
+            value = body.auth_key.strip().removeprefix("Basic ").strip()
+            secret = {"auth_key": value, "scope": body.scope}
+        else:
+            value = body.access_token.strip().removeprefix("Bearer ").strip()
+            secret = {"access_token": value}
+        if len(value) < 20:
+            raise GatewayError(400, "invalid_request",
+                               "Вставьте ключ авторизации" if body.mode == "auth_key" else "Вставьте токен доступа")
+        new = make_cloud(name, cfg, secret)
+        await secret_store.put(db, secret_name(name), secret, secret_store.hint_of(value),
+                               actor.login, settings.kleidi_key_pepper)
+        swap_backend(name, new)
+        await admin_event(request, actor, f"cloud_{'key' if body.mode == 'auth_key' else 'token'}_set:{name}")
+        return await backend_view(name)
+
+    @app.delete("/admin/backends/{name}/key", tags=["Сотрудники"],
+                responses={401: ERROR_RESPONSES[401], 403: {"description": "Только администратор"}})
+    async def backend_delete_key(name: str, request: Request,
+                                 actor: Principal = Depends(user_manager)) -> dict:
+        """Удалить ключ, заданный в интерфейсе: шлюз вернётся к ключу из .env или к тестовой модели."""
+        _, cfg = admin_backend(name)
+        if await secret_store.remove(db, secret_name(name)):
+            swap_backend(name, build_backend(name, cfg, settings, True))
+            await admin_event(request, actor, f"cloud_key_deleted:{name}")
+        return await backend_view(name)
+
+    @app.post("/admin/backends/{name}/check", tags=["Сотрудники"],
+              responses={401: ERROR_RESPONSES[401], 403: {"description": "Только администратор"}})
+    async def backend_check(name: str, _: Principal = Depends(user_manager)) -> dict:
+        """Пробный запрос к модели в обход журнала (облако расходует несколько десятков токенов)."""
+        backend, _cfg = admin_backend(name)
+        started = time.perf_counter()
+        try:
+            resp = await asyncio.wait_for(backend.complete(BackendRequest(
+                messages=[ChatMessage(role="user", content=PROBE_TEXT)], max_tokens=20)), 120)
+        except Exception as exc:  # noqa: BLE001 — показываем понятную причину любой ошибки
+            router._health[name] = (time.monotonic(), False)
+            return {"ok": False, "message": diagnose(exc, backend.is_local)}
+        router._health[name] = (time.monotonic(), True)
+        return {"ok": True, "seconds": round(time.perf_counter() - started, 1),
+                "answer": (resp.content or "").strip()[:200]}
 
     # --- песочница маршрутизации ---------------------------------------------------------
 

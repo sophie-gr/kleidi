@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kleidi — модели</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top"><div class="wrap"></div></header>
+<main class="wrap">
+  <h1>Модели</h1>
+  <p class="lead">Подключение моделей, к которым шлюз направляет вопросы. Для облака можно ввести постоянный ключ авторизации — шлюз сам продлевает временный токен — или готовый токен доступа на 30 минут для разовой проверки.</p>
+  <div id="content"></div>
+</main>
+<script src="app.js"></script>
+<script>
+"use strict";
+const { el, api, start } = Kleidi;
+const content = document.getElementById("content");
+
+const fmtDate = (iso) => iso ? new Date(iso).toLocaleString("ru-RU", { dateStyle: "short", timeStyle: "short" }) : "—";
+const SCOPES = {
+  GIGACHAT_API_PERS: "Физическое лицо (GIGACHAT_API_PERS)",
+  GIGACHAT_API_B2B: "ИП или юрлицо, пакеты токенов (GIGACHAT_API_B2B)",
+  GIGACHAT_API_CORP: "Юрлицо, оплата по факту (GIGACHAT_API_CORP)",
+};
+
+/** Результат пробного запроса к модели. */
+function checkResult(r) {
+  return r.ok
+    ? el("div", { class: "notice info", text: `Модель ответила за ${String(r.seconds).replace(".", ",")} с${r.answer ? `: «${r.answer}»` : "."}` })
+    : el("div", { class: "notice error", text: r.message });
+}
+
+function backendCard(b, refresh) {
+  const output = el("div");
+  const busy = (btn, label) => { btn.disabled = true; btn.dataset.label = btn.textContent; btn.textContent = label; };
+  const idle = (btn) => { btn.disabled = false; btn.textContent = btn.dataset.label; };
+
+  const check = el("button", { class: "secondary", type: "button", onclick: async () => {
+    busy(check, "Проверяю…");
+    output.replaceChildren(el("div", { class: "muted", text: b.local ? "Локальная модель на процессоре может отвечать до минуты." : "Пробный запрос расходует несколько десятков токенов." }));
+    try { output.replaceChildren(checkResult(await api(`/admin/backends/${b.name}/check`, { method: "POST" }))); }
+    catch (e) { output.replaceChildren(el("div", { class: "notice error", text: e.message })); }
+    idle(check);
+  } }, "Проверить подключение");
+
+  const where = b.local ? el("span", { class: "badge local", text: "Сервер офиса" }) : el("span", { class: "badge cloud", text: "Облако" });
+  const head = el("div", { class: "row", style: "align-items:center" },
+    el("div", {}, el("h2", { style: "margin:0", text: b.local ? "Локальная модель" : "Облачная модель GigaChat" })),
+    el("div", { class: "shrink" }, where));
+  const facts = el("p", { class: "muted" },
+    `Модель: ${b.model || "—"}. `,
+    b.test ? "Сейчас вместо неё работает тестовая заглушка." : "");
+
+  if (!b.key) {  // локальная модель: ключ не нужен
+    return el("div", { class: "card" }, head, facts,
+      el("p", { class: "muted", text: "Работает на этом сервере через Ollama, ключ не нужен. Сменить модель можно в файле kleidi.yaml или переменной KLEIDI_OLLAMA_MODEL." }),
+      el("div", { class: "row" }, el("div", { class: "shrink" }, check)), output);
+  }
+
+  const k = b.key;
+  const status = {
+    ui: k.mode === "access_token"
+      ? `Задан готовый токен доступа (${k.hint}), ${fmtDate(k.updated_at)}, администратор ${k.updated_by}. Он действует около 30 минут и не продлевается — потом введите новый токен или ключ авторизации.`
+      : `Ключ авторизации задан здесь (${k.hint}), ${fmtDate(k.updated_at)}, администратор ${k.updated_by}. Токен доступа шлюз получает и продлевает сам.`,
+    env: `Ключ задан в файле .env на сервере (${k.hint}). Ключ, введённый здесь, будет действовать вместо него.`,
+    none: "Ключ не задан: вместо облака отвечает тестовая заглушка, маршрутизация работает как обычно.",
+  }[k.source];
+
+  const keyInput = el("input", { id: "auth-key", type: "password", autocomplete: "off", spellcheck: "false",
+    placeholder: "Вставьте Authorization key" });
+  const scope = el("select", { id: "scope" }, k.scopes.map((s) => el("option", { value: s, text: SCOPES[s] || s })));
+  scope.value = k.scope;
+  const tokenInput = el("input", { id: "access-token", type: "password", autocomplete: "off", spellcheck: "false",
+    placeholder: "Вставьте Access token" });
+
+  // Способ подключения: постоянный ключ (токен продлевается сам) или готовый токен на ~30 минут.
+  let mode = k.source === "ui" ? k.mode : "auth_key";
+  const keyFields = el("div", { class: "stack" },
+    el("div", {}, el("label", { for: "auth-key", text: "Ключ авторизации (Authorization key)" }), keyInput),
+    el("div", {}, el("label", { for: "scope", text: "Тип доступа" }), scope),
+    el("p", { class: "muted", text: "Ключ выдаётся в личном кабинете GigaChat API (developers.sber.ru): проект → «Настройки API» → «Получить ключ». Скопируйте строку Authorization key целиком. Временный токен на 30 минут шлюз получает и продлевает сам." }));
+  const tokenFields = el("div", { class: "stack" },
+    el("div", {}, el("label", { for: "access-token", text: "Токен доступа (Access token)" }), tokenInput),
+    el("p", { class: "muted", text: "Токен, который вы получили сами. Он действует около 30 минут; шлюз его не продлевает и вашего постоянного ключа не знает. Удобно для разовой проверки." }));
+  const choice = (value, title, hint) => el("label", { class: "choice" },
+    el("input", { type: "radio", name: "mode", value, checked: mode === value ? "checked" : null,
+      onchange: () => { mode = value; showMode(); } }),
+    el("span", {}, el("b", { text: title }), el("span", { class: "muted", text: hint })));
+  const showMode = () => { keyFields.hidden = mode !== "auth_key"; tokenFields.hidden = mode !== "access_token"; };
+  showMode();
+
+  const save = el("button", { type: "submit" }, "Сохранить и проверить");
+  const submit = async (ev) => {
+    ev.preventDefault();
+    const value = (mode === "auth_key" ? keyInput : tokenInput).value.trim();
+    if (!value) { output.replaceChildren(el("div", { class: "notice warn", text: mode === "auth_key" ? "Вставьте ключ авторизации." : "Вставьте токен доступа." })); return; }
+    busy(save, "Сохраняю…");
+    try {
+      const body = mode === "auth_key" ? { mode, auth_key: value, scope: scope.value } : { mode, access_token: value };
+      await api(`/admin/backends/${b.name}/key`, { method: "PUT", body });
+      keyInput.value = ""; tokenInput.value = "";
+      const result = await api(`/admin/backends/${b.name}/check`, { method: "POST" });
+      await refresh(b.name, el("div", { class: "notice info", text: mode === "auth_key" ? "Ключ сохранён и уже действует." : "Токен сохранён и уже действует — около 30 минут." }), checkResult(result));
+    } catch (e) { output.replaceChildren(el("div", { class: "notice error", text: e.message })); idle(save); }
+  };
+
+  const remove = k.source === "ui" ? el("button", { class: "secondary danger", type: "button", onclick: async () => {
+    if (!confirm("Удалить ключ или токен облака из шлюза? Шлюз вернётся к ключу из .env или к тестовой заглушке.")) return;
+    try {
+      await api(`/admin/backends/${b.name}/key`, { method: "DELETE" });
+      await refresh(b.name, el("div", { class: "notice info", text: "Ключ удалён из шлюза." }));
+    } catch (e) { output.replaceChildren(el("div", { class: "notice error", text: e.message })); }
+  } }, k.mode === "access_token" ? "Удалить токен" : "Удалить ключ") : "";
+
+  return el("div", { class: "card" }, head, facts,
+    el("p", { text: status }),
+    k.unreadable ? el("div", { class: "notice warn", text: "Сохранённый ключ не удаётся расшифровать: в .env изменён KLEIDI_KEY_PEPPER. Введите ключ заново." }) : "",
+    el("form", { class: "stack", onsubmit: submit },
+      el("fieldset", { class: "choices" }, el("legend", { text: "Способ подключения" }),
+        choice("auth_key", "Ключ авторизации", "для постоянной работы: шлюз сам продлевает токен"),
+        choice("access_token", "Готовый токен доступа", "на ~30 минут, для разовой проверки")),
+      keyFields, tokenFields,
+      el("div", { class: "row" }, el("div", { class: "shrink" }, save), el("div", { class: "shrink" }, check), remove ? el("div", { class: "shrink" }, remove) : "")),
+    output);
+}
+
+async function render(_me, ...notes) {
+  const data = await api("/admin/backends");
+  const cards = data.backends.map((b) => backendCard(b, async (name, ...msgs) => {
+    await render(_me, ...msgs);
+  }));
+  content.replaceChildren(el("div", {}, notes), ...cards,
+    el("p", { class: "muted", style: "font-size:13.5px", text: "Ключ и токен хранятся в базе шлюза только в зашифрованном виде; ключ шифрования лежит в файле .env и в базу не попадает. После сохранения они больше не показываются — видны только последние 4 символа. Каждое изменение записывается в журнал аудита." }));
+}
+
+start("models.html", content, async (me) => {
+  try { await render(me); }
+  catch (e) { content.replaceChildren(el("div", { class: "notice error", text: e.message })); }
+});
+</script>
+</body>
+</html>
