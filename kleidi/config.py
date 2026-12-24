@@ -79,6 +79,8 @@ class BackendConfig(BaseModel):
     model: str = ""
     api_key_env: str = ""
     timeout: float = 60.0
+    #: служебная инструкция, которую шлюз ставит первой в диалог для этого бэкенда
+    system_prompt: str = ""
 
 
 class LogicalModelConfig(BaseModel):

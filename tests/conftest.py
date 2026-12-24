@@ -16,7 +16,8 @@ from kleidi.main import create_app
 PEPPER = "test-pepper"
 
 TEST_CONFIG = {
-    "backends": {"local": {"type": "mock"}, "cloud": {"type": "mock"}},
+    "backends": {"local": {"type": "mock", "system_prompt": "Ты — ассистент компании."},
+                 "cloud": {"type": "mock"}},
     "models": {
         "assistant": {"default_backend": "cloud"},
         "assistant-local": {"backend": "local"},

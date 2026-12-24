@@ -190,3 +190,22 @@ def test_chat_stream_carries_route_headers(env):
     assert r.status_code == 200
     assert r.headers["x-kleidi-rule"] == "R5" and r.headers["x-kleidi-backend"] == "local"
     assert "snils" in r.headers["x-kleidi-pii"] and "data: [DONE]" in r.text
+
+
+def test_local_backend_gets_system_prompt(env):
+    """Инструкция из kleidi.yaml добавляется в начало диалога только для локальной модели."""
+    key = env.key("anna")
+    local = ask(env, key, "СНИЛС 112-233-445 95").json()["choices"][0]["message"]["content"]
+    cloud = ask(env, key, "Как учесть расходы?").json()["choices"][0]["message"]["content"]
+    assert "Получено сообщений: 2" in local      # инструкция + вопрос
+    assert "Получено сообщений: 1" in cloud      # облако получает только вопрос
+
+
+def test_project_config_has_local_instruction():
+    from pathlib import Path
+    import yaml
+    from kleidi.config import GatewayConfig
+    cfg = GatewayConfig.model_validate(yaml.safe_load(Path("kleidi.yaml").read_text(encoding="utf-8")))
+    prompt = cfg.backends["local"].system_prompt
+    assert "ничего не придумывай" in prompt and "уточняющих вопроса" in prompt
+    assert not cfg.backends["cloud"].system_prompt

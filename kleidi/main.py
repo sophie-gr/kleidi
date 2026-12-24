@@ -640,6 +640,10 @@ def create_app(settings: Settings | None = None,
             masker = Masker()
             messages = [ChatMessage(role=m.role, content=masker.mask(m.content))
                         for m in body.messages]
+        backend_cfg = config.backends.get(backend.name)
+        if backend_cfg and backend_cfg.system_prompt:  # инструкция бэкенда (kleidi.yaml)
+            messages = [ChatMessage(role="system", content=backend_cfg.system_prompt.strip()),
+                        *messages]
         backend_request = BackendRequest(messages, body.temperature, max_tokens)
         metrics.overhead.observe(time.perf_counter() - started)  # накладные расходы шлюза
 
